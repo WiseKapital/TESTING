@@ -1,0 +1,40 @@
+name: Sync Scaleo SignUps & FTDs
+
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: 'Fecha inicio opcional (YYYY-MM-DD)'
+        required: false
+      to:
+        description: 'Fecha fin opcional (YYYY-MM-DD)'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run SignUps_FTDs.js
+        env:
+          SCALEO_API_KEY: ${{ secrets.SCALEO_API_KEY }}
+          CUSTOM_FROM: ${{ inputs.from }}
+          CUSTOM_TO: ${{ inputs.to }}
+        run: node SignUps_FTDs.js
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .
+          git diff --staged --quiet || (git commit -m "Auto-sync Scaleo SignUps & FTDs" && git push)
