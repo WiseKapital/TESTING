@@ -1,25 +1,19 @@
-const SCALEO_BASE_URL = 'https://wisekapital.scaletrk.com';
-const DEFAULT_SCALEO_API_KEY = '823d587cbecfd8c74b5746275c180fc82761a869';
+const fs = require('node:fs');
+const path = require('node:path');
 
-const GH_OWNER = 'WiseKapital';
-const GH_REPO = 'Social-Management-Report';
-const GH_BRANCH = 'main';
-const DEFAULT_GITHUB_TOKEN = ['ghp', 'VfiGT1ji2NQLpV2Id5mnGLtRUI8F912uRwni'].join('_');
+const SCALEO_BASE_URL = 'https://wisekapital.scaletrk.com';
+const SCALEO_API_KEY = process.env.SCALEO_API_KEY;
 
 const FULL_MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'
 ];
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type'
-};
+if (!SCALEO_API_KEY) {
+  console.error('❌ Falta el Secret SCALEO_API_KEY en GitHub Actions.');
+  process.exit(1);
+}
 
-// =====================================================================
-// UTILIDADES DE FECHA (America/New_York) Y CODIFICACIÓN
-// =====================================================================
 function getNyDateInfo(customFrom, customTo) {
   const hoyNy = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/New_York',
@@ -28,7 +22,7 @@ function getNyDateInfo(customFrom, customTo) {
     day: '2-digit'
   }).format(new Date()); // "YYYY-MM-DD"
 
-  const targetDate = customTo || hoyNy;
+  const targetDate = (customTo || '').trim() || hoyNy;
   const [yearStr, monthStr, dayStr] = targetDate.split('-');
   const year = Number(yearStr);
   const monthIndex = Number(monthStr) - 1;
@@ -41,23 +35,9 @@ function getNyDateInfo(customFrom, customTo) {
     monthName: FULL_MONTH_NAMES[monthIndex],
     dayOfMonth,
     totalDaysInMonth,
-    fechaInicio: customFrom || `${yearStr}-${monthStr}-01`,
+    fechaInicio: (customFrom || '').trim() || `${yearStr}-${monthStr}-01`,
     fechaFin: targetDate
   };
-}
-
-function utf8ToB64(str) {
-  const bytes = new TextEncoder().encode(str);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
-}
-
-function b64ToUtf8(b64) {
-  const bin = atob(b64.replace(/\s/g, ''));
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
 }
 
 function extraerValor(campo) {
@@ -87,10 +67,7 @@ function calcRR(val, dayOfMonth, totalDaysInMonth) {
   return Math.round(n * (totalDaysInMonth / dayOfMonth));
 }
 
-// =====================================================================
-// 1. DESCARGAR CONVERSIONES DE SCALEO (SIN LEADS)
-// =====================================================================
-async function obtenerConversiones(apiKey, fechaDesde, fechaHasta) {
+async function obtenerConversiones(fechaDesde, fechaHasta) {
   const url = `${SCALEO_BASE_URL}/api/v2/network/reports/conversions`;
   const filas = [];
   let page = 1;
@@ -99,7 +76,7 @@ async function obtenerConversiones(apiKey, fechaDesde, fechaHasta) {
     const res = await fetch(url, {
       method: 'POST',
       headers: {
-        'X-API-Key': apiKey,
+        'X-API-Key': SCALEO_API_KEY,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
@@ -136,9 +113,6 @@ async function obtenerConversiones(apiKey, fechaDesde, fechaHasta) {
   return filas;
 }
 
-// =====================================================================
-// 2. AGRUPAR SIGNUPS Y FTD POR PLATAFORMA + BRAND (INSENSIBLE A MAYÚS.)
-// =====================================================================
 function agruparScaleo(conversiones) {
   const mapa = new Map();
 
@@ -161,59 +135,35 @@ function agruparScaleo(conversiones) {
     }
 
     const item = mapa.get(key);
-
-    // SIGN UPS (cpr / reg)
-    if (/cpr|reg/i.test(row.goalType)) {
-      item.signups += 1;
-    }
-
-    // FTD (cpa con revenue > 0)
-    if (/cpa/i.test(row.goalType) && row.revenue > 0) {
-      item.ftd += 1;
-    }
+    if (/cpr|reg/i.test(row.goalType)) item.signups += 1;
+    if (/cpa/i.test(row.goalType) && row.revenue > 0) item.ftd += 1;
   }
 
   return mapa;
 }
 
-// =====================================================================
-// 3. LEER Y ACTUALIZAR YYYY/Month/data.json EN GITHUB
-// =====================================================================
-async function syncWithGitHub(env, dateInfo, dryRun = false) {
-  const scaleoApiKey = env?.SCALEO_API_KEY || DEFAULT_SCALEO_API_KEY;
-  const githubToken = env?.GITHUB_TOKEN || DEFAULT_GITHUB_TOKEN;
+async function main() {
+  const dateInfo = getNyDateInfo(process.env.CUSTOM_FROM, process.env.CUSTOM_TO);
+  const relPath = path.join(String(dateInfo.year), dateInfo.monthName, 'data.json');
 
-  const conversiones = await obtenerConversiones(
-    scaleoApiKey,
-    dateInfo.fechaInicio,
-    dateInfo.fechaFin
-  );
+  console.log(`📅 Rango (NY): ${dateInfo.fechaInicio} -> ${dateInfo.fechaFin}`);
+  console.log(`📄 Archivo objetivo: ${relPath}`);
 
-  const scaleoMap = agruparScaleo(conversiones);
-  const relPath = `${dateInfo.year}/${dateInfo.monthName}/data.json`;
-  const apiUrl = `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/contents/${relPath}`;
-
-  const ghHeaders = {
-    'Accept': 'application/vnd.github.v3+json',
-    'User-Agent': 'WiseKapital-Scaleo-Worker',
-    'Authorization': `Bearer ${githubToken}`
-  };
-
-  // Leer data.json actual desde GitHub
-  const getRes = await fetch(`${apiUrl}?ref=${GH_BRANCH}&t=${Date.now()}`, { headers: ghHeaders });
-  if (!getRes.ok) {
-    throw new Error(`No se pudo leer ${relPath} desde GitHub (${getRes.status})`);
+  if (!fs.existsSync(relPath)) {
+    console.log(`⚠️ No existe ${relPath} todavía en el repositorio. Nada que actualizar.`);
+    return;
   }
 
-  const fileObj = await getRes.json();
-  const sha = fileObj.sha;
-  const jsonData = JSON.parse(b64ToUtf8(fileObj.content));
+  const conversiones = await obtenerConversiones(dateInfo.fechaInicio, dateInfo.fechaFin);
+  console.log(`✅ Conversiones descargadas de Scaleo: ${conversiones.length}`);
+
+  const scaleoMap = agruparScaleo(conversiones);
+  const jsonData = JSON.parse(fs.readFileSync(relPath, 'utf8'));
 
   let hasChanges = false;
   const matched = [];
   const matchedKeys = new Set();
 
-  // Buscar coincidencias en campaigns (ignorando mayúsculas/minúsculas)
   if (Array.isArray(jsonData.campaigns)) {
     for (const camp of jsonData.campaigns) {
       const campPlatform = String(camp.platform || '').trim().toLowerCase();
@@ -247,12 +197,7 @@ async function syncWithGitHub(env, dateInfo, dryRun = false) {
       camp.usersRr = newUsersRr;
       camp.s2p = newS2p;
 
-      matched.push({
-        platform: campPlatform,
-        campaign: camp.name,
-        signups: newRegMtd,
-        ftd: newUsersMtd
-      });
+      matched.push({ platform: campPlatform, campaign: camp.name, signups: newRegMtd, ftd: newUsersMtd });
     }
   }
 
@@ -263,87 +208,27 @@ async function syncWithGitHub(env, dateInfo, dryRun = false) {
     hasChanges = true;
   }
 
-  // Marcas de Scaleo que no coincidieron con ninguna campaña del JSON
-  const unmatchedScaleoBrands = [];
+  const unmatched = [];
   for (const [k, val] of scaleoMap.entries()) {
     if (!matchedKeys.has(k) && (val.signups > 0 || val.ftd > 0)) {
-      unmatchedScaleoBrands.push({
-        platform: val.platform,
-        brand: val.brand,
-        signups: val.signups,
-        ftd: val.ftd
-      });
+      unmatched.push({ platform: val.platform, brand: val.brand, signups: val.signups, ftd: val.ftd });
     }
   }
 
-  let committed = false;
-  if (hasChanges && !dryRun) {
-    const putRes = await fetch(apiUrl, {
-      method: 'PUT',
-      headers: {
-        ...ghHeaders,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        message: `Auto-sync Scaleo SignUps & FTDs (${dateInfo.fechaInicio} a ${dateInfo.fechaFin})`,
-        content: utf8ToB64(JSON.stringify(jsonData, null, 2)),
-        branch: GH_BRANCH,
-        sha
-      })
-    });
-
-    if (!putRes.ok) {
-      throw new Error(`Error al guardar ${relPath} en GitHub (${putRes.status}): ${await putRes.text()}`);
-    }
-    committed = true;
+  console.log('🔗 Campañas actualizadas (match):', JSON.stringify(matched, null, 2));
+  if (unmatched.length > 0) {
+    console.log('⚠️ Brands de Scaleo con conversiones sin match en JSON:', JSON.stringify(unmatched, null, 2));
   }
 
-  return {
-    ok: true,
-    range: { from: dateInfo.fechaInicio, to: dateInfo.fechaFin },
-    file: relPath,
-    conversionsFetched: conversiones.length,
-    matchedCount: matched.length,
-    matched,
-    unmatchedWithConversions: unmatchedScaleoBrands,
-    hasChanges,
-    committed,
-    dryRun
-  };
+  if (hasChanges) {
+    fs.writeFileSync(relPath, JSON.stringify(jsonData, null, 2) + '\n', 'utf8');
+    console.log(`💾 Cambios escritos en ${relPath}`);
+  } else {
+    console.log('ℹ️ Sin cambios en los valores, no se requiere commit.');
+  }
 }
 
-// =====================================================================
-// ENTRYPOINT CLOUDFLARE WORKER (HTTP + CRON TRIGGER)
-// =====================================================================
-export default {
-  async fetch(request, env) {
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
-    }
-
-    try {
-      const url = new URL(request.url);
-      const customFrom = url.searchParams.get('from');
-      const customTo = url.searchParams.get('to');
-      const dryRun = url.searchParams.get('dryRun') === '1';
-
-      const dateInfo = getNyDateInfo(customFrom, customTo);
-      const result = await syncWithGitHub(env, dateInfo, dryRun);
-
-      return new Response(JSON.stringify(result, null, 2), {
-        status: 200,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
-      });
-    } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: err.message }, null, 2), {
-        status: 500,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
-      });
-    }
-  },
-
-  async scheduled(_event, env, ctx) {
-    const dateInfo = getNyDateInfo();
-    ctx.waitUntil(syncWithGitHub(env, dateInfo, false));
-  }
-};
+main().catch(err => {
+  console.error('❌ Error:', err);
+  process.exit(1);
+});
