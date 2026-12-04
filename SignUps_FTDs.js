@@ -9,6 +9,10 @@ const FULL_MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December'
 ];
 
+// Si alguna brand de Scaleo tiene un nombre distinto en tu JSON, agrégala aquí (en minúsculas):
+// Ejemplo: 'meta::rtisall': 'meta::retargetingimperial'
+const BRAND_ALIASES = {};
+
 if (!SCALEO_API_KEY) {
   console.error('❌ Falta el Secret SCALEO_API_KEY en GitHub Actions.');
   process.exit(1);
@@ -20,7 +24,7 @@ function getNyDateInfo(customFrom, customTo) {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit'
-  }).format(new Date()); // "YYYY-MM-DD"
+  }).format(new Date());
 
   const targetDate = (customTo || '').trim() || hoyNy;
   const [yearStr, monthStr, dayStr] = targetDate.split('-');
@@ -59,6 +63,20 @@ function detectarPlataforma(sub1) {
   if (s === 'x') return 'x';
   if (/tiktok|tt/i.test(s)) return 'tiktok';
   return null;
+}
+
+function normalizarNombre(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/imperial\s*sweeps/g, 'is')
+    .replace(/sweepz\s*kings/g, 'swzk')
+    .replace(/sweep\s*kings/g, 'swzk')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function buildLookupKey(platform, name) {
+  const rawKey = `${platform}::${normalizarNombre(name)}`;
+  return BRAND_ALIASES[rawKey] || rawKey;
 }
 
 function calcRR(val, dayOfMonth, totalDaysInMonth) {
@@ -121,14 +139,12 @@ function agruparScaleo(conversiones) {
     const platform = detectarPlataforma(row.sub1);
     if (!platform) continue;
 
-    const brandLower = row.sub2.toLowerCase();
-    const key = `${platform}::${brandLower}`;
+    const key = buildLookupKey(platform, row.sub2);
 
     if (!mapa.has(key)) {
       mapa.set(key, {
         platform,
         brand: row.sub2,
-        brandLower,
         signups: 0,
         ftd: 0
       });
@@ -150,7 +166,7 @@ async function main() {
   console.log(`📄 Archivo objetivo: ${relPath}`);
 
   if (!fs.existsSync(relPath)) {
-    console.log(`⚠️ No existe ${relPath} todavía en el repositorio. Nada que actualizar.`);
+    console.log(`⚠️ No existe ${relPath} todavía en el repositorio.`);
     return;
   }
 
@@ -160,6 +176,13 @@ async function main() {
   const scaleoMap = agruparScaleo(conversiones);
   const jsonData = JSON.parse(fs.readFileSync(relPath, 'utf8'));
 
+  const campañasEnJson = (jsonData.campaigns || []).map(c => ({
+    platform: String(c.platform || '').trim().toLowerCase(),
+    name: c.name,
+    normKey: buildLookupKey(String(c.platform || '').trim().toLowerCase(), c.name)
+  }));
+  console.log('📋 Campañas encontradas en JSON:', JSON.stringify(campañasEnJson, null, 2));
+
   let hasChanges = false;
   const matched = [];
   const matchedKeys = new Set();
@@ -167,8 +190,7 @@ async function main() {
   if (Array.isArray(jsonData.campaigns)) {
     for (const camp of jsonData.campaigns) {
       const campPlatform = String(camp.platform || '').trim().toLowerCase();
-      const campNameLower = String(camp.name || '').trim().toLowerCase();
-      const lookupKey = `${campPlatform}::${campNameLower}`;
+      const lookupKey = buildLookupKey(campPlatform, camp.name);
 
       const sc = scaleoMap.get(lookupKey);
       if (!sc) continue;
@@ -197,7 +219,7 @@ async function main() {
       camp.usersRr = newUsersRr;
       camp.s2p = newS2p;
 
-      matched.push({ platform: campPlatform, campaign: camp.name, signups: newRegMtd, ftd: newUsersMtd });
+      matched.push({ platform: campPlatform, campaign: camp.name, scaleoBrand: sc.brand, signups: newRegMtd, ftd: newUsersMtd });
     }
   }
 
@@ -211,7 +233,7 @@ async function main() {
   const unmatched = [];
   for (const [k, val] of scaleoMap.entries()) {
     if (!matchedKeys.has(k) && (val.signups > 0 || val.ftd > 0)) {
-      unmatched.push({ platform: val.platform, brand: val.brand, signups: val.signups, ftd: val.ftd });
+      unmatched.push({ platform: val.platform, brand: val.brand, normKey: k, signups: val.signups, ftd: val.ftd });
     }
   }
 
